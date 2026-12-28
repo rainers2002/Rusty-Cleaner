@@ -9,7 +9,7 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::*;
 
-fn validate(p: &Path, g: &Guard) -> io::Result<()> {
+fn validate(p: &Path, g: &Guard, allow_git_dev: bool) -> io::Result<()> {
     let k = key(p);
     if p.to_str().is_none()
         || !p.is_absolute()
@@ -28,7 +28,7 @@ fn validate(p: &Path, g: &Guard) -> io::Result<()> {
         "ProgramData",
         "PUBLIC",
     ] {
-        if under(&k, &key(&var(path))) {
+        if under(&k, &canonical_key(&var(path))) {
             return Err(io::Error::other("System folder"));
         }
     }
@@ -46,18 +46,25 @@ fn validate(p: &Path, g: &Guard) -> io::Result<()> {
     {
         return Err(io::Error::other("Restricted folder"));
     }
+    let mut inside_dev = false;
     for ancestor in p.ancestors().skip(1) {
         let meta = fs::symlink_metadata(ancestor)?;
-        if !regular(&meta) || !meta.is_dir() || has_git(ancestor) {
-            return Err(io::Error::other("Link or protected project"));
+        if !regular(&meta) || !meta.is_dir() {
+            return Err(io::Error::other("Link or placeholder folder"));
+        }
+        if has_git(ancestor) && !(allow_git_dev && inside_dev) {
+            return Err(io::Error::other("Protected Git project"));
+        }
+        if allow_git_dev && is_rebuildable_dev_dir(ancestor, g) {
+            inside_dev = true;
         }
     }
     Ok(())
 }
 // Use a single locked file handle for identity checks and disposition.
 // No recursive directory deletion and no command lines assembled from file names.
-fn checked_file(s: &Stamp, g: &Guard, delete: bool) -> io::Result<File> {
-    validate(&s.path, g)?;
+fn checked_file(s: &Stamp, g: &Guard, delete: bool, allow_git_dev: bool) -> io::Result<File> {
+    validate(&s.path, g, allow_git_dev)?;
     let access = 0x80000000u32 | if delete { DELETE } else { 0 };
     let f = OpenOptions::new()
         .read(true)
@@ -75,19 +82,34 @@ fn checked_file(s: &Stamp, g: &Guard, delete: bool) -> io::Result<File> {
     if n == 0 || n >= buf.len() || unsafe { GetFileInformationByHandle(h, &mut info) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    let actual = String::from_utf16_lossy(&buf[..n]);
-    if info.nNumberOfLinks != 1
-        || info.dwFileAttributes & (FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY) != 0
-        || actual.trim_start_matches(r"\\?\").to_lowercase() != key(&s.path)
-    {
-        return Err(io::Error::other("Linked, read-only or redirected file"));
+    if info.dwFileAttributes & FILE_ATTRIBUTE_READONLY != 0 {
+        return Err(io::Error::other("Read-only file"));
+    }
+    if info.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM != 0 {
+        return Err(io::Error::other("System file"));
+    }
+    if info.nNumberOfLinks != 1 {
+        return Err(io::Error::other("Hard-linked file"));
+    }
+    let actual = key(Path::new(&strip_verbatim(&String::from_utf16_lossy(
+        &buf[..n],
+    ))));
+    if actual != canonical_key(&s.path) {
+        return Err(io::Error::other("Redirected path"));
     }
     Ok(f)
 }
-fn one(s: &Stamp, keep: Option<&Stamp>, g: &Guard, dry: bool, m: &Meter) -> io::Result<()> {
-    let source = checked_file(s, g, true)?;
+fn one(
+    s: &Stamp,
+    keep: Option<&Stamp>,
+    g: &Guard,
+    dry: bool,
+    m: &Meter,
+    allow_git_dev: bool,
+) -> io::Result<()> {
+    let source = checked_file(s, g, true, allow_git_dev)?;
     let survivor = keep
-        .map(|other| checked_file(other, g, false))
+        .map(|other| checked_file(other, g, false, false))
         .transpose()?;
     if let Some(other) = &survivor
         && hash(&source, m)? != hash(other, m)?
@@ -125,23 +147,43 @@ pub fn apply(
     let mut bytes = 0;
     let mut skipped = 0;
     let mut count = 0;
+    let has_selected = rows
+        .iter()
+        .any(|r| r.selected && r.can_select() && matches!(r.action, Action::Files));
+    let running = if has_selected {
+        processes()?
+    } else {
+        std::collections::HashSet::new()
+    };
+    let mut cancelled = false;
     for row in rows.iter_mut().filter(|r| r.selected && r.can_select()) {
+        if m.cancelled() {
+            cancelled = true;
+            break;
+        }
         if !matches!(row.action, Action::Files) {
             continue;
         }
         let mut bad = 0;
-        let running = processes()?;
         let blocker = row
             .blocker
             .split('|')
             .find(|n| !n.is_empty() && running.contains(*n));
+        let row_key = canonical_key(&row.path);
+        let allow_git_dev = row.category == "Developer" && is_rebuildable_dev_dir(&row.path, &g);
+        let mut row_cancelled = false;
         for file in &row.files {
+            if m.cancelled() {
+                cancelled = true;
+                row_cancelled = true;
+                break;
+            }
             let result = if let Some(name) = blocker {
                 Err(io::Error::other(format!("Close {name} first")))
-            } else if !file.path.starts_with(&row.path) {
+            } else if !under(&canonical_key(&file.path), &row_key) {
                 Err(io::Error::other("Outside selection"))
             } else {
-                one(file, row.keep.as_ref(), &g, dry, m)
+                one(file, row.keep.as_ref(), &g, dry, m, allow_git_dev)
             };
             let note = match result {
                 Ok(()) => {
@@ -166,7 +208,9 @@ pub fn apply(
                 serde_json::json!({"path":file.path.to_string_lossy(),"size":file.len,"result":note,"preview":dry})
             )?;
         }
-        row.status = if let Some(n) = blocker {
+        row.status = if row_cancelled {
+            "Cancelled".into()
+        } else if let Some(n) = blocker {
             format!("Close {n}")
         } else if bad > 0 {
             format!("{bad} skipped")
@@ -175,18 +219,20 @@ pub fn apply(
         } else {
             "Removed".into()
         };
-        if !dry {
+        if !dry && !row_cancelled {
             row.selected = false
         }
     }
     log.flush()?;
+    let label = if cancelled {
+        "Cancelled  ·  "
+    } else if dry {
+        "Preview  ·  Eligible "
+    } else {
+        "Removed "
+    };
     Ok(format!(
-        "{} {} across {count} files   ·   {skipped} skipped",
-        if dry {
-            "Preview  ·  Eligible"
-        } else {
-            "Removed"
-        },
+        "{label}{} across {count} files   ·   {skipped} skipped",
         size(bytes)
     ))
 }

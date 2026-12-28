@@ -9,6 +9,7 @@ mod tests;
 mod ui;
 fn main() -> Result<(), slint::PlatformError> {
     if std::env::args_os().nth(1).is_some_and(|a| a == "--scan") {
+        platform::attach_console();
         let result = std::env::args_os()
             .nth(2)
             .ok_or_else(|| std::io::Error::other("Expected a path"))

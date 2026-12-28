@@ -145,7 +145,7 @@ pub fn folder(p: &Path, k: &str, g: &Guard) -> Option<Item> {
         }
         let package = match rel {
             r"\npm-cache" => Some(("npm", "node")),
-            r"\pip\cache" => Some(("pip", "python")),
+            r"\pip\cache" => Some(("pip", "python|pythonw")),
             r"\uv\cache" => Some(("uv", "uv")),
             r"\yarn\cache" => Some(("Yarn", "node")),
             r"\nuget\v3-cache" => Some(("NuGet", "dotnet")),
@@ -191,9 +191,16 @@ pub fn folder(p: &Path, k: &str, g: &Guard) -> Option<Item> {
                     .unwrap_or("");
                 let exe = match app {
                     "epicgameslauncher" => "epicgameslauncher",
-                    "discord" => "discord",
+                    "discord" => "discord|discordcanary|discordptb",
                     "spotify" => "spotify",
-                    "code" => "code",
+                    "code" => "code|code - insiders",
+                    "cursor" => "cursor",
+                    "obsidian" => "obsidian",
+                    "notion" => "notion",
+                    "postman" => "postman",
+                    "telegram desktop" => "telegram",
+                    "microsoft" => "teams|ms-teams",
+                    "antigravity" => "antigravity",
                     "slack" => "slack",
                     "steam" => "steam",
                     _ => "",
@@ -201,16 +208,19 @@ pub fn folder(p: &Path, k: &str, g: &Guard) -> Option<Item> {
                 return Some(Item::new("Caches",format!("{} · {}",leaf(parent),leaf(p)),Check,"Application web cache. Close the app and check this path before removing its cached files.",p).block(exe));
             }
         }
-        if name.starts_with("app-") && parent.parent().is_some_and(|x| key(x) == g.local) {
+        if name.starts_with("app-") && parent.parent().is_some_and(|x| canonical_key(x) == g.local)
+        {
             let ver = |s: &str| {
-                s.strip_prefix("app-")?
+                s.to_lowercase()
+                    .strip_prefix("app-")?
                     .split('.')
                     .map(|v| v.parse::<u32>().ok())
                     .collect::<Option<Vec<_>>>()
             };
             if let Some(version) = ver(&name)
                 && fs::read_dir(parent).ok()?.flatten().any(|d| {
-                    d.path().is_dir() && ver(&leaf(&d.path())).is_some_and(|v| v > version)
+                    d.metadata().is_ok_and(|m| regular(&m) && m.is_dir())
+                        && ver(&leaf(&d.path())).is_some_and(|v| v > version)
                 })
             {
                 return Some(Item::new("Leftovers",format!("{} · {}",leaf(parent),leaf(p)),Check,"A newer version folder exists. Verify this version is unused before removing its files.",p).block(leaf(parent).to_lowercase()));
@@ -235,16 +245,14 @@ pub fn folder(p: &Path, k: &str, g: &Guard) -> Option<Item> {
         );
     }
     if rel == r"\.ollama\models"
-        || rel.starts_with(r"\.lmstudio\models\") && rel.matches('\\').count() == 4
-        || name.starts_with("models--") && k.contains(r"\huggingface\hub\")
+        || (rel.starts_with(r"\.lmstudio\models\") && rel.matches('\\').count() == 4)
+        || (rel.starts_with(r"\.cache\lm-studio\models\") && rel.matches('\\').count() == 5)
+        || (name.starts_with("models--") && k.contains(r"\huggingface\hub\"))
     {
-        return Some(Item::new("AI models",if rel.contains("ollama"){"Ollama · all models".into()}else{leaf(p)},Review,"Local model data. Removing these files requires downloading the model again. Check for custom weights first.",p).block("ollama|ollama app|lm studio|python"));
+        return Some(Item::new("AI models",if rel.contains("ollama"){"Ollama · all models".into()}else{leaf(p)},Review,"Local model data. Removing these files requires downloading the model again. Check for custom weights first.",p).block("ollama|ollama app|lm studio|python|pythonw"));
     }
-    if !in_app
-        && ((name == "node_modules" && parent.join("package.json").is_file())
-            || (matches!(&*name, ".venv" | "venv") && p.join("pyvenv.cfg").is_file()))
-    {
-        return Some(Item::new("Developer",format!("{} · {}",leaf(parent),name),Review,"Local dependencies. Rebuild from the project manifest after removal. Custom changes inside this folder will be lost.",p).block("node|python"));
+    if is_rebuildable_dev_dir(p, g) {
+        return Some(Item::new("Developer",format!("{} · {}",leaf(parent),name),Review,"Local dependencies. Rebuild from the project manifest after removal. Custom changes inside this folder will be lost.",p).block("node|python|pythonw"));
     }
     None
 }
@@ -261,7 +269,8 @@ pub fn special_file(p: &Path, m: &fs::Metadata, g: &Guard) -> Option<Item> {
     }
     if n == "installer.exe"
         && p.parent().is_some_and(|d| {
-            leaf(d).ends_with("-updater") && d.parent().is_some_and(|a| key(a) == g.local)
+            leaf(d).to_lowercase().ends_with("-updater")
+                && d.parent().is_some_and(|a| canonical_key(a) == g.local)
         })
     {
         return Some(
@@ -308,13 +317,11 @@ pub fn system(root: &Path, rows: &mut Vec<Item>) {
             let location = k
                 .get_value::<String, _>("InstallLocation")
                 .unwrap_or_default();
+            let loc_norm = key(Path::new(location.trim_matches('"')));
             if !(if location.is_empty() {
                 system
             } else {
-                location
-                    .trim_matches('"')
-                    .to_lowercase()
-                    .starts_with(&drive)
+                loc_norm.starts_with(&drive)
             }) || k.get_value::<u32, _>("SystemComponent").ok() == Some(1)
                 || k.get_value::<String, _>("UninstallString").is_err()
             {

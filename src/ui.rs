@@ -80,6 +80,7 @@ export component App inherits Window {
     in-out property<int> filter;
     in-out property<int> page;
     in-out property<bool> busy;
+    in-out property<bool> checking-updates;
     in-out property<bool> scanning;
     in-out property<float> scan-progress: -1;
     in-out property<string> scan-phase;
@@ -98,6 +99,8 @@ export component App inherits Window {
     in-out property<string> selection;
     in-out property<string> query;
     in-out property<int> modal;
+    in-out property<int> scroll-token;
+    in-out property<bool> settings-bad;
     in-out property<string> heading;
     in-out property<string> detail;
     in-out property<string> confirm;
@@ -123,7 +126,17 @@ export component App inherits Window {
                 Rectangle{height:1px;background:Palette.line;}
                 Nav{label:"About";glyph:"\u{e946}";tap=>{root.action("about");}}
                 Nav{label:root.dark ? "Light mode" : "Dark mode";glyph:root.dark ? "\u{e706}" : "\u{e708}";tap=>{root.action("theme");}}
-                Txt{text:"RustyCleaner   /   2.0";color:Palette.mute;font-size:12px;height:22px;horizontal-alignment:center;}
+                Txt{text:"RustyCleaner   /   2.1";color:Palette.mute;font-size:12px;height:22px;horizontal-alignment:center;}
+                Rectangle{
+                    height:32px;border-radius:8px;
+                    background:upd-hit.has-hover && !root.checking-updates && !root.busy ? #ffac87 : #ff905f;
+                    opacity:root.checking-updates || root.busy ? 0.42 : 1;
+                    HorizontalLayout{alignment:center;spacing:7px;
+                        Txt{text:"\u{e72c}";font-family:"Segoe MDL2 Assets";font-size:12px;color:#271913;}
+                        Txt{text:root.checking-updates ? "Checking…" : "Check for updates";font-size:12px;font-weight:600;color:#271913;}
+                    }
+                    upd-hit:=TouchArea{enabled:!root.checking-updates && !root.busy;mouse-cursor:pointer;clicked=>{root.action("check-updates");}}
+                }
             }
         }
         Rectangle{width:1px;background:Palette.line;}
@@ -133,6 +146,7 @@ export component App inherits Window {
                 if root.page!=2: ComboBox{width:125px;model:root.drives;enabled:!root.busy;current-index <=> root.drive;selected(v)=>{root.change-drive(self.current-index);}}
                 if root.page!=2: Btn{label:"Folder…";active:!root.busy;tap=>{root.action("folder");}}
                 if root.page!=2: Btn{primary:true;label:root.scanning ? "Cancel scan" : root.scanned ? "Scan again" : "Start scan";active:!root.busy || root.scanning;tap=>{root.action("scan");}}
+                if root.page==2 && root.settings-bad: Btn{danger:true;label:"Reset settings";active:!root.busy;tap=>{root.action("reset-settings-prompt");}}
                 if root.page==2: Btn{primary:true;label:"+  Protect folder";active:!root.busy;tap=>{root.action("add");}}
             }
             if root.page!=2: Rectangle{height:88px;border-radius:12px;background:Palette.panel;border-width:1px;border-color:Palette.line;
@@ -173,8 +187,8 @@ export component App inherits Window {
             }
             if !root.scanning && (root.scanned || root.page==2): VerticalLayout{spacing:12px;
                 if root.page==0: HorizontalLayout{height:36px;spacing:8px;
-                    ComboBox{model:root.filters;width:156px;current-index <=> root.filter;selected(v)=>{root.change-filter(self.current-index);}}
-                    LineEdit{placeholder-text:"Filter by name or path";text <=> root.query;edited(v)=>{root.action("filter");}}
+                    ComboBox{model:root.filters;width:156px;enabled:!root.busy;current-index <=> root.filter;selected(v)=>{root.change-filter(self.current-index);}}
+                    LineEdit{placeholder-text:"Filter by name or path";enabled:!root.busy;text <=> root.query;edited(v)=>{root.action("filter");}}
                     Btn{label:"Select safe";active:!root.busy;tap=>{root.action("safe");}}
                     Btn{label:"Clear";active:root.any && !root.busy;tap=>{root.action("clear");}}
                 }
@@ -190,7 +204,9 @@ export component App inherits Window {
                     if root.rows.length==0: Txt{text:root.page==2 ? "No custom exclusions yet." : "No matching items.";horizontal-alignment:center;color:Palette.mute;}
                     ListView{
                         property<string> displayed-folder: root.map-path;
+                        property<int> list-token: root.scroll-token;
                         changed displayed-folder => { self.viewport-y = 0px; }
+                        changed list-token => { self.viewport-y = 0px; }
                         for row in root.rows: Rectangle{
                             height:62px;background:hit.has-hover ? Palette.hover : transparent;
                             Rectangle{y:parent.height - 1px;height:1px;background:Palette.line;}
@@ -215,6 +231,7 @@ export component App inherits Window {
             }
             if root.page==0 && root.scanned && !root.scanning: HorizontalLayout{height:42px;spacing:10px;
                 Txt{text:root.selection;font-size:16px;font-weight:600;}
+                if root.busy: Btn{label:"Cancel";tap=>{root.action("cancel");}}
                 Btn{label:"Test run";active:root.any && !root.busy;tap=>{root.action("test");}}
                 Btn{label:"Clean selected";primary:true;active:root.any && !root.busy;tap=>{root.action("clean");}}
             }
@@ -223,18 +240,29 @@ export component App inherits Window {
         }
     }
     if root.modal>0: Rectangle{background:#070b13b8;TouchArea{}
-        Rectangle{width:590px;height:400px;border-radius:16px;background:Palette.panel;border-color:Palette.line;border-width:1px;
+        Rectangle{width:600px;height:root.modal==5 ? 470px : 400px;border-radius:16px;background:Palette.panel;border-color:Palette.line;border-width:1px;
             VerticalLayout{padding:25px;spacing:16px;
-                Txt{text:root.heading;font-weight:700;font-size:21px;height:32px;}
-                if root.modal==5: AboutSlint{}
-                if root.modal!=5: scroll:=ScrollView{viewport-width:self.visible-width;viewport-height:body.preferred-height;
+                if root.modal!=5: Txt{text:root.heading;font-weight:700;font-size:21px;height:32px;}
+                if root.modal==5: HorizontalLayout{spacing:14px;height:110px;
+                    VerticalLayout{alignment:center;spacing:4px;
+                        Txt{text:root.heading;font-weight:700;font-size:21px;height:30px;}
+                        Txt{text:"Version 2.1.0   ·   MIT License";color:Palette.mute;font-size:12px;height:18px;}
+                        Txt{text:"Side project by Rainers Drozda (Finland)";color:Palette.hot;font-size:12px;font-weight:600;height:18px;}
+                    }
+                    Rectangle{
+                        width:150px;height:110px;border-radius:10px;background:Palette.base;border-width:1px;border-color:Palette.line;clip:true;
+                        AboutSlint{width:100%;height:100%;}
+                    }
+                }
+                if root.modal==5: Rectangle{height:1px;background:Palette.line;}
+                scroll:=ScrollView{viewport-width:self.visible-width;viewport-height:body.preferred-height;
                     body:=Text{x:0px;y:0px;height:self.preferred-height;width:scroll.visible-width - 12px;text:root.detail;wrap:word-wrap;color:Palette.ink;font-family:"Segoe UI";font-size:14px;}
                 }
                 HorizontalLayout{spacing:10px;height:40px;
                     Btn{label:"Close";tap=>{root.modal=0;}}
                     if root.modal==1: Btn{label:"Show folder";tap=>{root.action("show");}}
                     Rectangle{}
-                    if root.confirm!="": Btn{label:root.confirm;danger:root.modal==2;primary:root.modal!=2;tap=>{root.action("confirm");}}
+                    if root.confirm!="": Btn{label:root.confirm;danger:root.modal==2 || root.modal==6;primary:root.modal!=2 && root.modal!=6;tap=>{root.action("confirm");}}
                 }
             }
         }

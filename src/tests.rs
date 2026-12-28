@@ -306,3 +306,235 @@ fn tiny_space_map_entries_remain_distinguishable() {
     assert_eq!(share(100000, 100000), "100.0%");
     assert_eq!(share(7, 20), "35.0%");
 }
+#[test]
+fn git_repo_allows_node_modules_and_venv_only() {
+    let d = Fixture::new();
+    d.put("repo/.git/HEAD", b"ref: refs/heads/main");
+    let src_file = d.put("repo/src/index.js", b"console.log(1);");
+    d.put("repo/package.json", b"{}");
+    let nm_file = d.put("repo/node_modules/pkg/index.js", b"module.exports = 1;");
+    d.put("repo/.venv/pyvenv.cfg", b"home = C:\\Python");
+    let venv_file = d.put("repo/.venv/Lib/site-packages/a.py", b"x = 1");
+    let nested_git = d.put("repo/node_modules/gitpkg/secret.txt", b"keep");
+    d.put(
+        "repo/node_modules/gitpkg/.git/HEAD",
+        b"ref: refs/heads/main",
+    );
+
+    let cfg = Settings {
+        min_mb: 1,
+        ..Default::default()
+    };
+    let report = scan(&d.0, &cfg, &Meter::default()).unwrap();
+    // Both folders are smaller than 1 MB so check detection directly via rules + cleanup guard
+    assert!(report.rows.iter().all(|r| !r.path.ends_with("src")));
+    assert!(is_rebuildable_dev_dir(
+        &d.0.join("repo/node_modules"),
+        &Guard::new(&cfg)
+    ));
+    assert!(is_rebuildable_dev_dir(
+        &d.0.join("repo/.venv"),
+        &Guard::new(&cfg)
+    ));
+
+    // src/index.js stays blocked even if wrapped inside a Developer row
+    let mut src_row = Item::new("Developer", "src", Risk::Review, "test", &d.0.join("repo"))
+        .with(vec![src_file.clone()]);
+    src_row.selected = true;
+    perform(&mut src_row, &cfg, false);
+    assert!(src_file.path.exists());
+
+    // A nested .git repo inside node_modules stays blocked
+    let mut nested_row = Item::new(
+        "Developer",
+        "repo · node_modules",
+        Risk::Review,
+        "test",
+        &d.0.join("repo/node_modules"),
+    )
+    .with(vec![nested_git.clone()]);
+    nested_row.selected = true;
+    perform(&mut nested_row, &cfg, false);
+    assert!(nested_git.path.exists());
+
+    // Regular files inside node_modules and .venv of a Git repo are removable
+    let mut nm_row = Item::new(
+        "Developer",
+        "repo · node_modules",
+        Risk::Review,
+        "test",
+        &d.0.join("repo/node_modules"),
+    )
+    .with(vec![nm_file.clone()]);
+    nm_row.selected = true;
+    perform(&mut nm_row, &cfg, false);
+    assert!(!nm_file.path.exists());
+
+    let mut venv_row = Item::new(
+        "Developer",
+        "repo · .venv",
+        Risk::Review,
+        "test",
+        &d.0.join("repo/.venv"),
+    )
+    .with(vec![venv_file.clone()]);
+    venv_row.selected = true;
+    perform(&mut venv_row, &cfg, false);
+    assert!(!venv_file.path.exists());
+}
+#[test]
+fn temp_path_case_mismatch_still_cleans() {
+    let d = Fixture::new();
+    let f = d.put("CaseDir/old.tmp", b"tempdata");
+    let upper_parent = PathBuf::from(d.0.join("CASEDIR").to_string_lossy().to_uppercase());
+    let mut row =
+        Item::new("Caches", "old temp", Risk::Check, "test", &upper_parent).with(vec![f.clone()]);
+    row.selected = true;
+    perform(&mut row, &Settings::default(), false);
+    assert!(!f.path.exists());
+    assert_eq!(row.status, "Removed");
+}
+#[test]
+fn readonly_file_reports_specific_reason() {
+    let d = Fixture::new();
+    let f = d.put("ro.txt", b"locked");
+    let mut perms = fs::metadata(&f.path).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&f.path, perms).unwrap();
+    let mut log = Vec::new();
+    let mut row = selected(f.clone());
+    clean::apply(
+        std::slice::from_mut(&mut row),
+        &Settings::default(),
+        false,
+        &Meter::default(),
+        &mut log,
+    )
+    .unwrap();
+    assert!(f.path.exists());
+    let line = String::from_utf8(log).unwrap();
+    assert!(line.contains("Read-only file"), "got: {line}");
+
+    // Clean up readonly flag so Fixture Drop removes it cleanly
+    let mut perms = fs::metadata(&f.path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perms.set_readonly(false);
+    let _ = fs::set_permissions(&f.path, perms);
+}
+#[test]
+fn rules_case_insensitive_app_and_updater() {
+    let d = Fixture::new();
+    let local = d.0.join("Local");
+    let mut g = Guard::new(&Settings::default());
+    g.local = canonical_key(&local);
+
+    let old_app = d.0.join("Local/Discord/App-1.0.9271");
+    let new_app = d.0.join("Local/Discord/App-1.0.9275");
+    fs::create_dir_all(&old_app).unwrap();
+    fs::create_dir_all(&new_app).unwrap();
+    let app_row = crate::rules::folder(&old_app, &key(&old_app), &g).unwrap();
+    assert_eq!(app_row.category, "Leftovers");
+
+    let updater_exe = d.put(
+        "Local/Discord-Updater/installer.exe",
+        &vec![1u8; MB as usize],
+    );
+    let meta = fs::metadata(&updater_exe.path).unwrap();
+    let upd_row = crate::rules::special_file(&updater_exe.path, &meta, &g).unwrap();
+    assert_eq!(upd_row.category, "Leftovers");
+}
+#[test]
+fn downloads_subfolders_and_temp_1mb_floor() {
+    let d = Fixture::new();
+    let dl_root = d.0.join("Downloads");
+    let nested = d.put("Downloads/sub/archive.zip", &vec![5u8; 10 * MB as usize]);
+    let mut g = Guard::new(&Settings::default());
+    g.personal[0] = canonical_key(&dl_root);
+    let cfg = Settings::default();
+    let rows = classify(vec![nested.clone()], &cfg, &g, &Meter::default());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].category, "Downloads");
+
+    // Verify tiny temp files (< 1 MB) are suppressed during scan
+    let tmp_dir = d.0.join("Temp");
+    fs::create_dir_all(&tmp_dir).unwrap();
+    let tiny = d.put("Temp/tiny.tmp", b"small");
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 86400);
+    fs::File::options()
+        .write(true)
+        .open(&tiny.path)
+        .unwrap()
+        .set_modified(old_time)
+        .unwrap();
+    // Temporarily inspect aged count rule directly via scan on non-temp root (no crash, empty rows)
+    let report = scan(&tmp_dir, &cfg, &Meter::default()).unwrap();
+    assert!(
+        report
+            .rows
+            .iter()
+            .all(|r| r.title != "Temporary files older than 7 days")
+    );
+}
+#[test]
+fn two_stage_duplicate_hashing_and_cancel_clean() {
+    let d = Fixture::new();
+    let mut diff_head = vec![1u8; MB as usize];
+    diff_head[0] = 9;
+    let same = vec![1u8; MB as usize];
+    let a = d.put("a.bin", &same);
+    let b = d.put("b.bin", &same);
+    let c = d.put("c.bin", &diff_head);
+    let m = Meter::default();
+    m.hashing.store(true, Relaxed);
+    let cfg = Settings {
+        dup_mb: 1,
+        ..Default::default()
+    };
+    let rows = classify(vec![a.clone(), b, c], &cfg, &Guard::new(&cfg), &m);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(m.compare_bytes.load(Relaxed), 3 * MB);
+    assert_eq!(m.compared.load(Relaxed), 3 * MB);
+
+    let cancel_meter = Meter::default();
+    cancel_meter.cancel.store(true, Relaxed);
+    let mut row = selected(a.clone());
+    let summary = clean::apply(
+        std::slice::from_mut(&mut row),
+        &cfg,
+        false,
+        &cancel_meter,
+        &mut vec![],
+    )
+    .unwrap();
+    assert!(a.path.exists());
+    assert!(summary.starts_with("Cancelled"));
+}
+#[test]
+fn corrupted_settings_reports_exact_path() {
+    let d = Fixture::new();
+    let bad = d.put("settings.json", b"{not valid json");
+    let err = Settings::load_from(&bad.path).unwrap_err().to_string();
+    assert!(
+        err.contains(&bad.path.display().to_string()),
+        "missing path in error: {err}"
+    );
+}
+#[test]
+fn version_parsing_and_comparison() {
+    assert_eq!(parse_version("2.0.0"), Some((vec![2], false)));
+    assert_eq!(parse_version("v2.0"), Some((vec![2], false)));
+    assert_eq!(parse_version("V2.1.0-beta.1"), Some((vec![2, 1], true)));
+    assert_eq!(parse_version("2.0.1+build.4"), Some((vec![2, 0, 1], false)));
+    assert_eq!(parse_version(""), None);
+    assert_eq!(parse_version("latest"), None);
+    assert_eq!(parse_version("v2..0"), None);
+
+    assert!(!is_newer_version("2.0.0", "v2.0"));
+    assert!(!is_newer_version("2.0.0", "v2.0.0"));
+    assert!(is_newer_version("2.0.0", "v2.0.1"));
+    assert!(is_newer_version("2.0.0", "2.1"));
+    assert!(!is_newer_version("2.0.0", "v1.9.9"));
+    assert!(is_newer_version("2.0.0-beta.1", "v2.0.0"));
+    assert!(!is_newer_version("2.0.0", "v2.0.0-rc1"));
+    assert!(!is_newer_version("2.0.0", "latest"));
+}

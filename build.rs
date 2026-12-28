@@ -2,7 +2,8 @@ use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    if !env::var("TARGET").unwrap().ends_with("windows-gnu") {
+    let target = env::var("TARGET").unwrap_or_default();
+    if !target.contains("windows") {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -42,15 +43,29 @@ END
 "#
     );
     fs::write(out.join("app.rc"), resources).unwrap();
-    let result = Command::new("windres")
-        .args(["app.rc", "-O", "coff", "-o", "icon.o"])
-        .current_dir(&out)
-        .status();
-    if result.is_ok_and(|s| s.success()) {
-        println!("cargo:rustc-link-arg={}", out.join("icon.o").display())
-    } else {
-        println!(
-            "cargo:warning=windres is unavailable. Building without the shell icon and version information."
-        )
+    if target.ends_with("windows-gnu") {
+        let result = Command::new("windres")
+            .args(["app.rc", "-O", "coff", "-o", "icon.o"])
+            .current_dir(&out)
+            .status();
+        if result.is_ok_and(|s| s.success()) {
+            println!("cargo:rustc-link-arg={}", out.join("icon.o").display());
+        } else {
+            println!(
+                "cargo:warning=windres is unavailable. Building without the shell icon and version information."
+            );
+        }
+    } else if target.ends_with("windows-msvc") {
+        let result = Command::new("rc.exe")
+            .args(["/nologo", "/fo", "icon.res", "app.rc"])
+            .current_dir(&out)
+            .status();
+        if result.is_ok_and(|s| s.success()) {
+            println!("cargo:rustc-link-arg={}", out.join("icon.res").display());
+        } else {
+            println!(
+                "cargo:warning=rc.exe is unavailable. Building without the shell icon and version information."
+            );
+        }
     }
 }

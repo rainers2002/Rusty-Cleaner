@@ -2,7 +2,7 @@
 
 RustyCleaner is a portable Windows x64 disk scanner and selective cleanup utility. Version 2.0 replaces Disk Cleaner's PowerShell, WPF and C# implementation with Rust and Slint.
 
-[Download RustyCleaner 2.0 for Windows x64](https://github.com/rainers2002/disk-cleaner/releases/tag/2.0). Use the standalone executable or extract the ZIP first.
+[Download RustyCleaner 2.1 for Windows x64](https://github.com/rainers2002/Rusty-Cleaner/releases/tag/2.1). Use the standalone executable or extract the ZIP first.
 
 ## First run
 
@@ -16,8 +16,8 @@ Launch **RustyCleaner.exe** and choose a drive or folder. **Start scan** reads t
 ## Scope and safeguards
 
 - Finds GPU and browser caches, app caches, temporary files older than seven days, crash reports, package caches, some old app versions, developer dependencies and local AI model data.
-- Offers Downloads of 10 MB or more for review. Checks personal files for large files and full-content BLAKE3 duplicates. A surviving copy is checked again before removing a duplicate.
-- Skips reparse points, offline files, protected folders and project files under Git. The removal worker verifies the selected file against its scan snapshot and its final Windows handle path. Hard links, changed files and locked files are skipped. RustyCleaner removes eligible files only and leaves empty folders behind.
+- Offers Downloads of 10 MB or more (including subfolders) for review. Checks personal files for large files and full-content BLAKE3 duplicates using a fast parallel pre-hash stage. A surviving copy is checked again before removing a duplicate.
+- Skips reparse points, offline files, protected folders and project files under Git (except rebuildable `node_modules` with `package.json` and `.venv`/`venv` with `pyvenv.cfg`, offered under **Your call**). The removal worker verifies the selected file against its scan snapshot and its final Windows handle path. Hard links, read-only files, changed files and locked files are skipped with distinct reasons in the log. RustyCleaner removes eligible files only and leaves empty folders behind.
 - Windows, installed apps, Steam, Epic and Recycle Bin management use separate actions. System servicing and hibernation actions require administrator approval and are outside the file preview. Some third-party installers and game locations may be missing.
 - RustyCleaner leaves browser credentials and personal browsing records in the browser's own controls. It omits the former direct Windows Installer cache deletion, update-service manipulation, app last-use tracking, automatic updater and in-app desktop shortcut creation.
 - Settings and JSON Lines activity logs live under `%LOCALAPPDATA%\RustyCleaner`. Logs include file paths. Keep them private.

@@ -1,7 +1,7 @@
 use crate::platform::*;
 use rayon::prelude::*;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, Metadata},
     io::{self, Read},
     os::windows::fs::MetadataExt,
@@ -10,6 +10,7 @@ use std::{
     time::SystemTime,
 };
 pub const MB: u64 = 1024 * 1024;
+const PREFIX_BYTES: usize = 16 * 1024;
 pub fn size(n: u64) -> String {
     let mut x = n as f64;
     for unit in ["B", "KB", "MB", "GB", "TB"] {
@@ -86,17 +87,18 @@ impl Guard {
         let mut excluded = Vec::new();
         for p in dirs {
             excluded.push(key(&p));
-            if let Ok(c) = fs::canonicalize(p) {
-                excluded.push(key(&c).trim_start_matches(r"\\?\").to_string());
+            let ck = canonical_key(&p);
+            if !excluded.contains(&ck) {
+                excluded.push(ck);
             }
         }
         Self {
             excluded,
-            personal: personal().iter().map(|p| key(p)).collect(),
-            local: key(&local),
-            home: key(&home),
-            temp: key(&var("TEMP")),
-            roaming: key(&roam),
+            personal: personal().iter().map(|p| canonical_key(p)).collect(),
+            local: canonical_key(&local),
+            home: canonical_key(&home),
+            temp: canonical_key(&var("TEMP")),
+            roaming: canonical_key(&roam),
         }
     }
     pub fn blocked(&self, k: &str) -> bool {
@@ -105,6 +107,18 @@ impl Guard {
     pub fn in_personal(&self, k: &str) -> bool {
         self.personal.iter().any(|e| under(k, e) && e != k)
     }
+}
+pub fn is_rebuildable_dev_dir(p: &Path, g: &Guard) -> bool {
+    let k = canonical_key(p);
+    let in_app = (under(&k, &g.local) && !under(&k, &g.temp))
+        || under(&k, &g.roaming)
+        || under(&k, &format!(r"{}\appdata\locallow", g.home));
+    if in_app {
+        return false;
+    }
+    let name = leaf(p).to_lowercase();
+    (name == "node_modules" && p.parent().is_some_and(|d| d.join("package.json").is_file()))
+        || (matches!(name.as_str(), ".venv" | "venv") && p.join("pyvenv.cfg").is_file())
 }
 #[derive(Default)]
 pub struct Meter {
@@ -319,7 +333,8 @@ impl Walker<'_> {
         }
         out.map.direct = out.map.bytes;
         self.m.scanned_bytes.fetch_add(out.map.direct, Relaxed);
-        let eligible = !project && !capture && p.parent().is_some();
+        let dev_exception = !capture && p.parent().is_some() && is_rebuildable_dev_dir(p, self.g);
+        let eligible = (!project || dev_exception) && !capture && p.parent().is_some();
         let mut rule = if eligible {
             crate::rules::folder(p, &k, self.g)
         } else {
@@ -337,13 +352,13 @@ impl Walker<'_> {
                 && !k.contains(r"\steamapps\"));
         let tmp = under(&k, &self.g.temp);
         let mut old = vec![];
-        if !project {
-            for (file, meta) in files {
-                if collect {
-                    if !self.g.blocked(&key(&file)) {
-                        out.files.push(Stamp::from(file, &meta))
-                    }
-                } else if tmp {
+        for (file, meta) in files {
+            if collect {
+                if !self.g.blocked(&key(&file)) {
+                    out.files.push(Stamp::from(file, &meta))
+                }
+            } else if !project {
+                if tmp {
                     if meta
                         .modified()
                         .ok()
@@ -425,8 +440,70 @@ pub fn hash(mut reader: impl Read, m: &Meter) -> io::Result<blake3::Hash> {
     }
     Ok(h.finalize())
 }
+fn hash_prefix(path: &Path, m: &Meter) -> io::Result<blake3::Hash> {
+    if m.cancelled() {
+        return Err(io::Error::other("Cancelled"));
+    }
+    let mut f = fs::File::open(path)?;
+    let mut buf = [0u8; PREFIX_BYTES];
+    let mut total = 0;
+    while total < buf.len() {
+        if m.cancelled() {
+            return Err(io::Error::other("Cancelled"));
+        }
+        let n = f.read(&mut buf[total..])?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(blake3::hash(&buf[..total]))
+}
+fn hash_full_counted(s: &Stamp, m: &Meter) -> Option<blake3::Hash> {
+    let mut reader = match fs::File::open(&s.path) {
+        Ok(f) => f,
+        Err(_) => {
+            m.skipped.fetch_add(1, Relaxed);
+            m.compared.fetch_add(s.len, Relaxed);
+            return None;
+        }
+    };
+    let mut h = blake3::Hasher::new();
+    let mut b = vec![0; 256 * 1024];
+    let mut local_read = 0u64;
+    loop {
+        if m.cancelled() {
+            return None;
+        }
+        match reader.read(&mut b) {
+            Ok(0) => break,
+            Ok(n) => {
+                h.update(&b[..n]);
+                local_read += n as u64;
+                if m.hashing.load(Relaxed) {
+                    m.compared.fetch_add(n as u64, Relaxed);
+                }
+            }
+            Err(_) => {
+                m.skipped.fetch_add(1, Relaxed);
+                if m.hashing.load(Relaxed) {
+                    m.compared
+                        .fetch_add(s.len.saturating_sub(local_read), Relaxed);
+                }
+                return None;
+            }
+        }
+    }
+    if m.hashing.load(Relaxed) && s.len > local_read {
+        m.compared.fetch_add(s.len - local_read, Relaxed);
+    }
+    Some(h.finalize())
+}
 pub(crate) fn classify(mut files: Vec<Stamp>, cfg: &Settings, g: &Guard, m: &Meter) -> Vec<Item> {
-    files.sort_by_key(|s| (s.len, under(&key(&s.path), &g.personal[0]), s.modified));
+    files.sort_by_key(|s| {
+        let k = key(&s.path);
+        (s.len, under(&k, &g.personal[0]), s.modified, k)
+    });
     let mut out = vec![];
     let expected = files
         .chunk_by(|a, b| a.len == b.len)
@@ -435,15 +512,64 @@ pub(crate) fn classify(mut files: Vec<Stamp>, cfg: &Settings, g: &Guard, m: &Met
         .sum();
     m.compare_bytes.store(expected, Relaxed);
     for group in files.chunk_by(|a, b| a.len == b.len) {
+        if m.cancelled() {
+            return vec![];
+        }
         let compare = group.len() > 1 && group[0].len >= cfg.dup_mb * MB;
-        let mut kept = HashMap::<blake3::Hash, &Stamp>::new();
-        let mut matched = std::collections::HashSet::new();
-        let base = out.len();
-        for s in group {
+        let full_hashes: Vec<Option<blake3::Hash>> = if compare {
+            // Stage 1: fast 16 KB prefix hash in parallel to reject non-duplicates cheaply.
+            let prefixes: Vec<Option<blake3::Hash>> = group
+                .par_iter()
+                .map(|s| {
+                    if m.cancelled() {
+                        return None;
+                    }
+                    match hash_prefix(&s.path, m) {
+                        Ok(h) => Some(h),
+                        Err(_) => {
+                            m.skipped.fetch_add(1, Relaxed);
+                            m.compared.fetch_add(s.len, Relaxed);
+                            None
+                        }
+                    }
+                })
+                .collect();
             if m.cancelled() {
                 return vec![];
             }
-            if compare && let Ok(digest) = fs::File::open(&s.path).and_then(|f| hash(f, m)) {
+            let mut freq = HashMap::<blake3::Hash, usize>::new();
+            for h in prefixes.iter().flatten() {
+                *freq.entry(*h).or_default() += 1;
+            }
+            // Stage 2: full-content BLAKE3 only for colliding prefixes, in parallel.
+            group
+                .par_iter()
+                .zip(prefixes.par_iter())
+                .map(|(s, p)| match p {
+                    Some(ph) if freq.get(ph).copied().unwrap_or(0) > 1 => hash_full_counted(s, m),
+                    Some(_) => {
+                        if m.hashing.load(Relaxed) {
+                            m.compared.fetch_add(s.len, Relaxed);
+                        }
+                        None
+                    }
+                    None => None,
+                })
+                .collect()
+        } else {
+            vec![None; group.len()]
+        };
+        if m.cancelled() {
+            return vec![];
+        }
+        let mut kept = HashMap::<blake3::Hash, &Stamp>::new();
+        let mut matched = HashSet::new();
+        let base = out.len();
+        for (s, digest_opt) in group.iter().zip(full_hashes) {
+            if m.cancelled() {
+                return vec![];
+            }
+            if let Some(digest) = digest_opt {
                 if let Some(original) = kept.get(&digest) {
                     let mut row = Item::new(
                         "Duplicates",
@@ -464,7 +590,8 @@ pub(crate) fn classify(mut files: Vec<Stamp>, cfg: &Settings, g: &Guard, m: &Met
                     kept.insert(digest, s);
                 }
             }
-            let download = s.path.parent().is_some_and(|p| key(p) == g.personal[0]);
+            let k = key(&s.path);
+            let download = under(&k, &g.personal[0]) && k != g.personal[0];
             if (download && s.len >= 10 * MB) || s.len >= cfg.big_gb * 1024 * MB {
                 out.push(Item::new(if download{"Downloads"}else{"Large files"},leaf(&s.path),Risk::Review,"Personal file. Verify that you no longer need it before permanent removal.",&s.path).with(vec![s.clone()]))
             }
@@ -498,7 +625,7 @@ pub fn scan(root: &Path, cfg: &Settings, m: &Meter) -> io::Result<Report> {
         && !under(&key(root), &g.roaming)
         && !["WINDIR", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"]
             .iter()
-            .any(|name| under(&key(root), &key(&var(name))));
+            .any(|name| under(&key(root), &canonical_key(&var(name))));
     let w = Walker {
         g: &g,
         m,
@@ -522,12 +649,14 @@ pub fn scan(root: &Path, cfg: &Settings, m: &Meter) -> io::Result<Report> {
             true
         }
     });
-    if !aged.is_empty() {
-        let dir = if under(&key(root), &g.temp) {
+    let aged_bytes: u64 = aged.iter().map(|f| f.len).sum();
+    if aged_bytes >= MB {
+        let raw_dir = if under(&canonical_key(root), &g.temp) {
             root.to_owned()
         } else {
             var("TEMP")
         };
+        let dir = canonical_path(&raw_dir);
         result.rows.push(
             Item::new(
                 "Caches",
