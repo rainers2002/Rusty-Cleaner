@@ -1,42 +1,98 @@
-# RustyCleaner
+<p align="center">
+  <img src="src/mark.png" width="104" alt="">
+</p>
 
-RustyCleaner is a portable Windows x64 disk scanner and selective cleanup utility. Version 2.0 replaces Disk Cleaner's PowerShell, WPF and C# implementation with Rust and Slint.
+<h1 align="center">RustyCleaner</h1>
 
-[Download RustyCleaner 2.1 for Windows x64](https://github.com/rainers2002/Rusty-Cleaner/releases/tag/2.1). Use the standalone executable or extract the ZIP first.
+<p align="center">
+  <strong>See what’s filling your drive. Choose what goes.</strong><br>
+  A portable disk scanner and cleanup tool for Windows x64, built with Rust and Slint.
+</p>
 
-## First run
+<p align="center">
+  <a href="https://github.com/rainers2002/Rusty-Cleaner/releases/latest/download/RustyCleaner.exe"><img alt="Download EXE for Windows x64" src="https://img.shields.io/badge/Windows_x64-Download_EXE-ff905c?style=for-the-badge&amp;labelColor=202632"></a>
+  <a href="https://github.com/rainers2002/Rusty-Cleaner/releases/latest/download/RustyCleaner.zip"><img alt="Download portable ZIP" src="https://img.shields.io/badge/Portable_ZIP-303846?style=for-the-badge"></a>
+</p>
 
-Launch **RustyCleaner.exe** and choose a drive or folder. **Start scan** reads the directory tree without removing files. The scan bar moves while discovering files. During duplicate comparison it shows progress through the known candidate bytes. **Space map** shows one level at a time. Select a folder to explore it, or use **Up**, **Root** and **Open folder**. Files stored directly in the current folder have their own row. Percentages use the current folder’s total. The values represent logical file sizes and can differ from the actual space reclaimed.
+<p align="center">
+  <a href="https://github.com/rainers2002/Rusty-Cleaner/releases/latest">Release notes</a> ·
+  <a href="https://github.com/rainers2002/Rusty-Cleaner/releases/latest/download/SHA256SUMS.txt">SHA-256 checksums</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#build-from-source">Build from source</a>
+</p>
 
-1. Add exclusions under **Protected**. RustyCleaner falls back to RustSift and then Disk Cleaner settings when no RustyCleaner settings exist.
-2. Open **Cleanup** and click a row to inspect the reason and paths. **Select safe** adds the visible safe items to the current selection. Filters can hide selected rows. **Clear** clears all selections.
-3. **Test run** rechecks the selection and writes a local per-file log. Review the log for large groups.
-4. **Clean selected** opens a final confirmation. Removal is permanent and bypasses the Recycle Bin. Run another scan after cleanup.
+<table>
+<tr>
+<td width="33%" valign="top"><strong>Explore your drive</strong><br>Follow the largest folders in Space map. Each level shows only its immediate contents, so nested folders count once.</td>
+<td width="33%" valign="top"><strong>Find duplicate files</strong><br>RustyCleaner compares file contents with BLAKE3, then checks the copy you’re keeping again before deletion.</td>
+<td width="33%" valign="top"><strong>Preview cleanup</strong><br>Protect folders, inspect individual paths and run a test to see what would be removed.</td>
+</tr>
+</table>
 
-## Scope and safeguards
+![RustyCleaner in dark mode with drive usage, folder selection and the Start scan button](assets/rustycleaner-2.1.png)
 
-- Finds GPU and browser caches, app caches, temporary files older than seven days, crash reports, package caches, some old app versions, developer dependencies and local AI model data.
-- Offers Downloads of 10 MB or more (including subfolders) for review. Checks personal files for large files and full-content BLAKE3 duplicates using a fast parallel pre-hash stage. A surviving copy is checked again before removing a duplicate.
-- Skips reparse points, offline files, protected folders and project files under Git (except rebuildable `node_modules` with `package.json` and `.venv`/`venv` with `pyvenv.cfg`, offered under **Your call**). The removal worker verifies the selected file against its scan snapshot and its final Windows handle path. Hard links, read-only files, changed files and locked files are skipped with distinct reasons in the log. RustyCleaner removes eligible files only and leaves empty folders behind.
-- Windows, installed apps, Steam, Epic and Recycle Bin management use separate actions. System servicing and hibernation actions require administrator approval and are outside the file preview. Some third-party installers and game locations may be missing.
-- RustyCleaner leaves browser credentials and personal browsing records in the browser's own controls. It omits the former direct Windows Installer cache deletion, update-service manipulation, app last-use tracking, automatic updater and in-app desktop shortcut creation.
-- Settings and JSON Lines activity logs live under `%LOCALAPPDATA%\RustyCleaner`. Logs include file paths. Keep them private.
+## Quick start
 
-## Build on Windows
+Run [RustyCleaner.exe](https://github.com/rainers2002/Rusty-Cleaner/releases/latest/download/RustyCleaner.exe) directly or extract the ZIP first. No installation is required. The executable is unsigned. You can verify it against the [published checksums](https://github.com/rainers2002/Rusty-Cleaner/releases/latest/download/SHA256SUMS.txt).
 
-Install stable Rust with Cargo and a matching Windows linker. The tested host is x86_64-pc-windows-gnu with WinLibs POSIX MSVCRT. Make sure the WinLibs bin directory is on PATH so as.exe, dlltool.exe, gcc.exe and windres.exe resolve. Restart the terminal after installation.
+1. **Set exclusions.** Open **Protected** and add folders you want to skip.
+2. **Scan a drive or folder.** Choose **Start scan**. Scanning is read-only and you can cancel at any time.
+3. **Review the results.** Explore **Space map** or open a **Cleanup** row to see the file paths and why they were flagged.
+4. **Preview your selection.** Choose **Test run**, then review the per-file results in **Activity logs**.
 
-```powershell
+> [!WARNING]
+> **Clean selected** permanently deletes files after confirmation, bypassing the Recycle Bin. Filters can hide selected items. Use **Clear** to reset the entire selection if you’re unsure.
+
+## What can I find?
+
+| Category | What to look for |
+| --- | --- |
+| Caches and temporary files | Browser, GPU and app caches, crash reports and temporary files older than seven days |
+| Downloads | Files of 10 MB or more, including files inside subfolders |
+| Personal files | Large files and duplicates, even when their names differ |
+| Development tools | Package caches, local AI models and rebuildable dependencies such as `node_modules` and Python virtual environments |
+
+<details>
+<summary><strong>How does RustyCleaner protect my files?</strong></summary>
+
+RustyCleaner skips protected folders, offline files and reparse points. It skips files inside Git projects except for dependency folders marked **Your call**. These include `node_modules` with a corresponding `package.json` and `.venv` or `venv` with `pyvenv.cfg`.
+
+Before deletion, RustyCleaner checks the file against its scan record and verifies the path through the open Windows file handle. It skips changed, locked, read-only and hard-linked files. Empty folders stay in place.
+
+Windows servicing and hibernation controls are separate administrator actions outside the file preview. Browser history and saved passwords stay under the browser’s own controls.
+
+</details>
+
+<details>
+<summary><strong>Why might the space I recover differ from the scan total?</strong></summary>
+
+Space map shows logical file sizes. The space files occupy on disk can differ, and cleanup skips files that fail the final checks. Scan again after cleanup to see the updated totals.
+
+</details>
+
+<details>
+<summary><strong>Where are settings and logs stored?</strong></summary>
+
+RustyCleaner stores settings and activity logs in `%LOCALAPPDATA%\RustyCleaner`. The logs contain file paths. Remove personal details before sharing them.
+
+</details>
+
+## Build from source
+
+On Windows, install stable [Rust](https://rustup.rs/) and Cargo. The tested toolchain is `x86_64-pc-windows-gnu` with WinLibs POSIX MSVCRT. Add the WinLibs `bin` directory to `PATH` so Cargo can find `as.exe`, `dlltool.exe`, `gcc.exe` and `windres.exe`.
+
+```sh
 cargo fmt --check
 cargo test --release --locked
 cargo build --release --locked
-.\target\release\RustyCleaner.exe --scan "$HOME\Downloads" | Out-String
 ```
 
-The optional scan command returns JSON totals only. There is no CLI deletion command. The graphical executable is self-contained and does not require PowerShell or a Rust runtime on the destination computer.
+The build produces `target\release\RustyCleaner.exe`. To get a read-only JSON summary from a terminal, pass a folder to `--scan` while piping the output to a reader.
 
-## Project
+```bat
+target\release\RustyCleaner.exe --scan "C:\Users\Public" | more
+```
 
-See [LICENSE](LICENSE) for project licensing. RustyCleaner uses [Slint](https://slint.dev) with the [Slint royalty-free license](SLINT-LICENSE.md). The in-app About screen includes Slint attribution. Dependencies are pinned in Cargo.lock.
+## License
 
-The Windows executable is unsigned. You can compare its SHA-256 hash with the checksum on the release page.
+RustyCleaner is [MIT licensed](LICENSE). The interface uses [Slint](https://slint.dev) under its [royalty-free license](SLINT-LICENSE.md).
