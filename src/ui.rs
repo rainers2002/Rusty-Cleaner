@@ -100,6 +100,7 @@ export component App inherits Window {
     in-out property<string> query;
     in-out property<int> modal;
     in-out property<int> scroll-token;
+    in-out property<bool> repaint-flip;
     in-out property<bool> settings-bad;
     in-out property<string> heading;
     in-out property<string> detail;
@@ -126,7 +127,7 @@ export component App inherits Window {
                 Rectangle{height:1px;background:Palette.line;}
                 Nav{label:"About";glyph:"\u{e946}";tap=>{root.action("about");}}
                 Nav{label:root.dark ? "Light mode" : "Dark mode";glyph:root.dark ? "\u{e706}" : "\u{e708}";tap=>{root.action("theme");}}
-                Txt{text:"RustyCleaner   /   2.1";color:Palette.mute;font-size:12px;height:22px;horizontal-alignment:center;}
+                Txt{text:"RustyCleaner   /   2.1.1";color:Palette.mute;font-size:12px;height:22px;horizontal-alignment:center;}
                 Rectangle{
                     height:32px;border-radius:8px;
                     background:upd-hit.has-hover && !root.checking-updates && !root.busy ? #ffac87 : #ff905f;
@@ -246,7 +247,7 @@ export component App inherits Window {
                 if root.modal==5: HorizontalLayout{spacing:14px;height:110px;
                     VerticalLayout{alignment:center;spacing:4px;
                         Txt{text:root.heading;font-weight:700;font-size:21px;height:30px;}
-                        Txt{text:"Version 2.1.0   ·   MIT License";color:Palette.mute;font-size:12px;height:18px;}
+                        Txt{text:"Version 2.1.1   ·   MIT License";color:Palette.mute;font-size:12px;height:18px;}
                         Txt{text:"Side project by Rainers Drozda (Finland)";color:Palette.hot;font-size:12px;font-weight:600;height:18px;}
                     }
                     Rectangle{
@@ -267,5 +268,10 @@ export component App inherits Window {
             }
         }
     }
+    // Toggling repaint-flip drops one 1px transparent conditional item, triggering Slint's
+    // force_screen_refresh so softbuffer blits the full client area after Windows restores
+    // a minimized window whose DWM surface was cleared.
+    if root.repaint-flip: Rectangle { x: 0px; y: 0px; width: 1px; height: 1px; background: transparent; }
+    if !root.repaint-flip: Rectangle { x: 0px; y: 0px; width: 1px; height: 1px; background: transparent; }
 }
 }

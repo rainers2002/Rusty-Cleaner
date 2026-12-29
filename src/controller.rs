@@ -727,8 +727,108 @@ fn open_folder(ui: &App, p: &std::path::Path) {
         ui.set_status("Folder is unavailable.".into())
     }
 }
+#[derive(Default)]
+pub(crate) struct RestoreRepaintTracker {
+    was_minimized: bool,
+    needs_full_repaint: bool,
+}
+
+impl RestoreRepaintTracker {
+    pub(crate) fn on_resized(&mut self, width: u32, height: u32) -> bool {
+        if width == 0 || height == 0 {
+            self.was_minimized = true;
+            false
+        } else if self.was_minimized {
+            self.was_minimized = false;
+            self.needs_full_repaint = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn on_inactive_or_moved(&mut self, minimized: bool) {
+        if minimized {
+            self.was_minimized = true;
+        }
+    }
+
+    pub(crate) fn on_activated_or_unoccluded(&mut self, restored: bool) -> bool {
+        if restored {
+            self.was_minimized = false;
+            self.needs_full_repaint = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn take_redraw_repaint(&mut self, restored: bool) -> bool {
+        if !restored {
+            return false;
+        }
+        if self.was_minimized {
+            self.was_minimized = false;
+            self.needs_full_repaint = true;
+        }
+        std::mem::take(&mut self.needs_full_repaint)
+    }
+}
+
+fn install_restore_repaint_hook(ui: &App) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+
+    let weak = ui.as_weak();
+    let mut tracker = RestoreRepaintTracker::default();
+    ui.window().on_winit_window_event(move |window, event| {
+        let is_restored = || {
+            window
+                .with_winit_window(|w| {
+                    w.is_minimized() != Some(true)
+                        && w.inner_size().width > 0
+                        && w.inner_size().height > 0
+                })
+                .unwrap_or(true)
+        };
+        let is_minimized = || {
+            window
+                .with_winit_window(|w| w.is_minimized() == Some(true))
+                .unwrap_or(false)
+        };
+
+        match event {
+            WindowEvent::Resized(size) => {
+                if tracker.on_resized(size.width, size.height) {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::Focused(false) | WindowEvent::Moved(_) => {
+                tracker.on_inactive_or_moved(is_minimized());
+            }
+            WindowEvent::Focused(true) | WindowEvent::Occluded(false) => {
+                if tracker.on_activated_or_unoccluded(is_restored()) {
+                    window.request_redraw();
+                }
+            }
+            WindowEvent::RedrawRequested => {
+                if tracker.take_redraw_repaint(is_restored())
+                    && let Some(app) = weak.upgrade()
+                {
+                    app.set_repaint_flip(!app.get_repaint_flip());
+                }
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+
 pub fn run() -> Result<(), slint::PlatformError> {
+    slint::BackendSelector::new()
+        .with_winit_window_attributes_hook(|attrs| attrs.with_transparent(false))
+        .select()?;
     let ui = App::new()?;
+    install_restore_repaint_hook(&ui);
     let drives = drives();
     let root = drives
         .first()

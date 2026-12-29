@@ -10,11 +10,15 @@ fn main() {
     println!("cargo:rerun-if-changed=src/RustyCleaner.ico");
     fs::copy("src/RustyCleaner.ico", out.join("app.ico")).unwrap();
     let version = env!("CARGO_PKG_VERSION");
-    let display = format!(
-        "{}.{}",
-        env!("CARGO_PKG_VERSION_MAJOR"),
-        env!("CARGO_PKG_VERSION_MINOR")
-    );
+    let display = if env!("CARGO_PKG_VERSION_PATCH") == "0" {
+        format!(
+            "{}.{}",
+            env!("CARGO_PKG_VERSION_MAJOR"),
+            env!("CARGO_PKG_VERSION_MINOR")
+        )
+    } else {
+        version.to_string()
+    };
     let fields = version.replace('.', ",");
     let resources = format!(
         r#"1 ICON "app.ico"

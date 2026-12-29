@@ -538,3 +538,34 @@ fn version_parsing_and_comparison() {
     assert!(!is_newer_version("2.0.0", "v2.0.0-rc1"));
     assert!(!is_newer_version("2.0.0", "latest"));
 }
+
+#[test]
+fn restore_repaint_tracker_forces_single_full_repaint_on_restore() {
+    let mut tracker = crate::controller::RestoreRepaintTracker::default();
+
+    // Normal resize does not need a forced full repaint.
+    assert!(!tracker.on_resized(1100, 750));
+    assert!(!tracker.take_redraw_repaint(true));
+
+    // Minimize emits 0x0 resize; redraws while minimized must not consume the pending flag.
+    assert!(!tracker.on_resized(0, 0));
+    assert!(!tracker.take_redraw_repaint(false));
+
+    // Restore emits non-zero resize and focus before RedrawRequested; must trigger exactly once.
+    assert!(tracker.on_resized(1100, 750));
+    assert!(tracker.on_activated_or_unoccluded(true));
+    assert!(tracker.take_redraw_repaint(true));
+    assert!(!tracker.take_redraw_repaint(true));
+
+    // Restoring without focus (e.g. Win+D) still forces one full repaint.
+    tracker.on_inactive_or_moved(true);
+    assert!(tracker.on_resized(1100, 750));
+    assert!(tracker.take_redraw_repaint(true));
+    assert!(!tracker.take_redraw_repaint(true));
+
+    // Redraw arriving directly after restore without a preceding resize still recovers.
+    tracker.on_inactive_or_moved(true);
+    assert!(!tracker.on_activated_or_unoccluded(false));
+    assert!(tracker.take_redraw_repaint(true));
+    assert!(!tracker.take_redraw_repaint(true));
+}
